@@ -1,5 +1,11 @@
 # TM4C123 Flutter flight controller
 
+> **Flight validation incomplete:** This project is under development and has
+> not completed comprehensive flight validation. Passing software or bench
+> checks does not establish that the aircraft is safe to fly. Do not rely on
+> this project alone for flight safety; keep propellers removed during bench
+> testing and complete a documented, independent safety review before flight.
+
 Android controller for the HC-05/HC-06 Bluetooth Classic module. It provides
 live board status, telemetry, four-axis joystick control, and explicit
 firmware-confirmed ARM/DISARM commands and a short, capped check of an
