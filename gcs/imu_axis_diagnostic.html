@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GY-521 IMU Axis Diagnostic</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: "Segoe UI", Arial, sans-serif;
+      background: #10151d;
+      color: #e8edf5;
+      --panel: #19212c;
+      --line: #303b4b;
+      --muted: #9eacbd;
+      --accent: #60a5fa;
+      --good: #4ade80;
+      --bad: #fb7185;
+    }
+
+    * { box-sizing: border-box; }
+
+    body { margin: 0; padding: 28px 16px 48px; }
+    main { width: min(900px, 100%); margin: 0 auto; }
+    h1 { margin: 0 0 8px; font-size: clamp(1.7rem, 5vw, 2.4rem); }
+    h2 { margin: 0 0 12px; font-size: 1.15rem; }
+    p { line-height: 1.55; }
+    .muted { color: var(--muted); }
+    .warning {
+      border: 1px solid #f59e0b;
+      border-left: 5px solid #f59e0b;
+      background: #332614;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin: 18px 0;
+      line-height: 1.5;
+      font-weight: 600;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 18px;
+      margin: 14px 0;
+    }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    button {
+      color: #07111f;
+      background: var(--accent);
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 15px;
+      min-height: 42px;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.secondary { color: #e8edf5; background: #354254; }
+    button:disabled { opacity: .48; cursor: not-allowed; }
+    .status { font-weight: 700; }
+    .good { color: var(--good); }
+    .bad { color: var(--bad); }
+    .readouts, .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    .tile, .step {
+      background: #111821;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 12px;
+    }
+    .label { display: block; color: var(--muted); font-size: .86rem; margin-bottom: 5px; }
+    .value { font-size: 1.35rem; font-variant-numeric: tabular-nums; font-weight: 700; }
+    .step p { margin: 7px 0 0; }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #0c1118;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 13px;
+      min-height: 90px;
+      line-height: 1.5;
+    }
+    footer { color: var(--muted); font-size: .9rem; margin-top: 20px; }
+    @media (max-width: 520px) { body { padding: 18px 12px 32px; } .panel { padding: 14px; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>GY-521 IMU Axis Diagnostic</h1>
+  <p class="muted">Read-only serial monitor to record how reported roll and pitch respond to known hand tilts. It does not send arm, throttle, or motor commands.</p>
+
+  <div class="warning">
+    REMOVE ALL PROPELLERS before connecting or moving the aircraft. Keep motor power disconnected if possible. Do not fly until the attitude axes and motor response have been verified.
+  </div>
+
+  <section class="panel">
+    <h2>1. Connect telemetry</h2>
+    <p class="muted">Use Chrome or Edge on localhost/HTTPS. Close the other flight-controller page first because a serial port can only have one reader.</p>
+    <div class="row">
+      <button id="connect">Connect USB serial</button>
+      <button id="disconnect" class="secondary" disabled>Disconnect</button>
+      <span id="connection" class="status">Not connected</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Live board readings</h2>
+    <div class="readouts">
+      <div class="tile"><span class="label">Roll</span><span id="roll" class="value">--</span></div>
+      <div class="tile"><span class="label">Pitch</span><span id="pitch" class="value">--</span></div>
+      <div class="tile"><span class="label">IMU health</span><span id="imu" class="value">--</span></div>
+      <div class="tile"><span class="label">Firmware state / fault</span><span id="state" class="value">--</span></div>
+    </div>
+    <p id="telemetry" class="muted">Waiting for valid telemetry frames.</p>
+  </section>
+
+  <section class="panel">
+    <h2>2. Record three still positions</h2>
+    <p>Place the drone on a level surface, wait for the readings to settle, and capture the baseline. Then lift and gently tilt the whole frame by about 10–15° for each test. Hold still while capturing. Return to level between tests.</p>
+    <div class="steps">
+      <div class="step"><b>Baseline</b><p>Frame level, nose forward, Z-axis down.</p><button data-capture="level" disabled>Capture level</button><div id="result-level" class="muted">Not captured</div></div>
+      <div class="step"><b>Nose down</b><p>Tilt nose down 10–15°, hold still.</p><button data-capture="nose" disabled>Capture nose-down</button><div id="result-nose" class="muted">Not captured</div></div>
+      <div class="step"><b>Right side down</b><p>Tip the aircraft's right side down 10–15°, hold still.</p><button data-capture="right" disabled>Capture right-side-down</button><div id="result-right" class="muted">Not captured</div></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="copy" class="secondary" disabled>Copy diagnostic report</button>
+      <button id="reset" class="secondary">Reset captures</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Report to send back</h2>
+    <p class="muted">The report includes the board's observed angles and their changes from level. It does not automatically guess or alter the axis mapping.</p>
+    <pre id="report">Connect to the board, then capture level, nose-down, and right-side-down positions.</pre>
+  </section>
+
+  <footer>
+    If angles drift or jump while the frame is held still, stop: check the GY-521 mounting, power, wiring, and vibration before using flight tests. This diagnostic intentionally sends no serial bytes.
+  </footer>
+</main>
+<script>
+(() => {
+  const FRAME_LENGTH = 31;
+  const connectButton = document.querySelector('#connect');
+  const disconnectButton = document.querySelector('#disconnect');
+  const connectionEl = document.querySelector('#connection');
+  const rollEl = document.querySelector('#roll');
+  const pitchEl = document.querySelector('#pitch');
+  const imuEl = document.querySelector('#imu');
+  const stateEl = document.querySelector('#state');
+  const telemetryEl = document.querySelector('#telemetry');
+  const reportEl = document.querySelector('#report');
+  const copyButton = document.querySelector('#copy');
+  const captureButtons = [...document.querySelectorAll('[data-capture]')];
+  const captures = { level: null, nose: null, right: null };
+  const names = { level: 'Level baseline', nose: 'Nose-down', right: 'Right-side-down' };
+  const flightStates = [
+    'STARTING', 'IMU READ FAILED', 'IDLE / ZERO THROTTLE',
+    'LEGACY MIXER STATUS', 'MOTOR CHECK', 'STATE UPDATE LOCK FAILED',
+    'MIXER COMMIT VERIFIED', 'MIXER RESULT ZERO',
+    'MOTOR STATE READBACK MISMATCH', 'TELEMETRY SNAPSHOT ZERO',
+    'NON-FINITE PID STATE', 'NON-FINITE CONTROL INPUT',
+    'NON-FINITE PID OUTPUT', 'NON-FINITE MIXER OUTPUT'
+  ];
+  let port = null;
+  let reader = null;
+  let reading = false;
+  let rxBuffer = new Uint8Array(0);
+  let latest = null;
+  let latestAt = 0;
+  let samples = [];
+
+  function updateCaptureAvailability() {
+    const telemetryFresh = latest && Date.now() - latestAt < 1500;
+    const ready = Boolean(port && telemetryFresh && latest.imuOk);
+    captureButtons.forEach(button => { button.disabled = !ready; });
+    if (port && !telemetryFresh) {
+      connectionEl.textContent = 'Connected, but telemetry is stale or not received.';
+      connectionEl.className = 'status bad';
+    } else if (port && latest && !latest.imuOk) {
+      connectionEl.textContent = 'Connected, but firmware reports IMU failure.';
+      connectionEl.className = 'status bad';
+    } else if (port && telemetryFresh) {
+      connectionEl.textContent = 'Connected — fresh, healthy telemetry.';
+      connectionEl.className = 'status good';
+    }
+  }
+
+  function parseFrame(bytes) {
+    if (bytes[0] !== 0x55 || bytes[30] !== 0x66) return null;
+    const checksum = bytes.slice(1, 29).reduce((acc, value) => acc ^ value, 0);
+    if (bytes[29] !== checksum) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const frame = {
+      roll: view.getFloat32(1, true),
+      pitch: view.getFloat32(5, true),
+      yaw: view.getFloat32(9, true),
+      motors: [13, 15, 17, 19].map(offset => view.getUint16(offset, true)),
+      fault: bytes[21],
+      throttle: bytes[22],
+      imuOk: bytes[23] === 1,
+      flightState: bytes[24],
+      cycles: view.getUint16(25, true)
+    };
+    if (bytes[23] > 1 || frame.fault > 6 || frame.flightState > 13 ||
+        ![frame.roll, frame.pitch, frame.yaw].every(Number.isFinite)) return null;
+    return frame;
+  }
+
+  function updateReport() {
+    const level = captures.level;
+    const lines = [
+      'GY-521 / MPU-6050 read-only axis diagnostic',
+      `Valid telemetry frames received: ${latest ? latest.frames : 0}`,
+      `Current IMU health: ${latest ? (latest.imuOk ? 'OK' : 'FAILED') : 'no telemetry'}`,
+      ''
+    ];
+    for (const key of ['level', 'nose', 'right']) {
+      const capture = captures[key];
+      if (!capture) {
+        lines.push(`${names[key]}: NOT CAPTURED`);
+        continue;
+      }
+      const deltaRoll = level && key !== 'level' ? capture.roll - level.roll : 0;
+      const deltaPitch = level && key !== 'level' ? capture.pitch - level.pitch : 0;
+      lines.push(
+        `${names[key]}: roll ${capture.roll.toFixed(2)} deg, pitch ${capture.pitch.toFixed(2)} deg` +
+        (key === 'level' ? '' : `; change from level: roll ${deltaRoll >= 0 ? '+' : ''}${deltaRoll.toFixed(2)} deg, pitch ${deltaPitch >= 0 ? '+' : ''}${deltaPitch.toFixed(2)} deg`) +
+        `; spread during capture: roll ${capture.rollSpread.toFixed(2)} deg, pitch ${capture.pitchSpread.toFixed(2)} deg`
+      );
+    }
+    if (level && captures.nose && captures.right) {
+      const noseRoll = captures.nose.roll - level.roll;
+      const nosePitch = captures.nose.pitch - level.pitch;
+      const rightRoll = captures.right.roll - level.roll;
+      const rightPitch = captures.right.pitch - level.pitch;
+      lines.push(
+        '',
+        `Axis response: nose-down -> roll ${signed(noseRoll)} deg, pitch ${signed(nosePitch)} deg`,
+        `Axis response: right-side-down -> roll ${signed(rightRoll)} deg, pitch ${signed(rightPitch)} deg`
+      );
+      if (Math.max(Math.abs(noseRoll), Math.abs(nosePitch), Math.abs(rightRoll), Math.abs(rightPitch)) < 3) {
+        lines.push('NOTE: observed change is under 3 deg. Make a slightly larger gentle tilt and recapture.');
+      }
+      if (Math.max(level.rollSpread, level.pitchSpread,
+                   captures.nose.rollSpread, captures.nose.pitchSpread,
+                   captures.right.rollSpread, captures.right.pitchSpread) > 2) {
+        lines.push('WARNING: readings varied by more than 2 deg during a capture; hold steadier or investigate sensor vibration/noise.');
+      }
+    }
+    lines.push(
+      '',
+      `Latest board state: ${latest ? `${flightStates[latest.flightState]} (fault ${latest.fault}, throttle ${latest.throttle}, motors ${latest.motors.join('/')})` : 'no telemetry'}`
+    );
+    reportEl.textContent = lines.join('\n');
+    copyButton.disabled = !level || !captures.nose || !captures.right;
+  }
+
+  function signed(value) {
+    return `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
+  }
+
+  function renderCapture(key) {
+    const capture = captures[key];
+    document.querySelector(`#result-${key}`).textContent = capture
+      ? `Roll ${capture.roll.toFixed(2)}°, pitch ${capture.pitch.toFixed(2)}°`
+      : 'Not captured';
+  }
+
+  function renderLatest() {
+    if (!latest) return;
+    rollEl.textContent = `${latest.roll.toFixed(2)}°`;
+    pitchEl.textContent = `${latest.pitch.toFixed(2)}°`;
+    imuEl.textContent = latest.imuOk ? 'OK' : 'FAILED';
+    imuEl.className = `value ${latest.imuOk ? 'good' : 'bad'}`;
+    stateEl.textContent = `${flightStates[latest.flightState]} / ${latest.fault}`;
+    telemetryEl.textContent =
+      `Frames ${latest.frames} · throttle ${latest.throttle} · motors ${latest.motors.join(' / ')} · yaw ${latest.yaw.toFixed(1)}°`;
+    updateCaptureAvailability();
+  }
+
+  function handleBytes(value) {
+    const merged = new Uint8Array(rxBuffer.length + value.length);
+    merged.set(rxBuffer);
+    merged.set(value, rxBuffer.length);
+    rxBuffer = merged;
+
+    while (rxBuffer.length >= FRAME_LENGTH) {
+      let start = -1;
+      for (let i = 0; i <= rxBuffer.length - FRAME_LENGTH; i++) {
+        if (rxBuffer[i] === 0x55) {
+          start = i;
+          break;
+        }
+      }
+      if (start < 0) {
+        rxBuffer = rxBuffer.slice(Math.max(0, rxBuffer.length - FRAME_LENGTH + 1));
+        return;
+      }
+      if (start > 0) rxBuffer = rxBuffer.slice(start);
+      const frame = parseFrame(rxBuffer.subarray(0, FRAME_LENGTH));
+      if (!frame) {
+        rxBuffer = rxBuffer.slice(1);
+        continue;
+      }
+      rxBuffer = rxBuffer.slice(FRAME_LENGTH);
+      latest = { ...frame, frames: (latest?.frames ?? 0) + 1 };
+      latestAt = Date.now();
+      samples.push({ roll: frame.roll, pitch: frame.pitch });
+      if (samples.length > 50) samples.shift();
+      renderLatest();
+    }
+  }
+
+  async function readLoop() {
+    if (!port?.readable || reading) return;
+    reader = port.readable.getReader();
+    reading = true;
+    try {
+      while (reading) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value?.length) handleBytes(value);
+      }
+    } catch (error) {
+      if (reading) connectionEl.textContent = `Serial read failed: ${error.message || error}`;
+    } finally {
+      reading = false;
+      try { reader?.releaseLock(); } catch {}
+      reader = null;
+      if (port) {
+        connectionEl.textContent = 'Disconnected';
+        connectButton.disabled = false;
+        disconnectButton.disabled = true;
+        captureButtons.forEach(button => { button.disabled = true; });
+      }
+    }
+  }
+
+  async function disconnect() {
+    reading = false;
+    if (reader) {
+      try { await reader.cancel(); } catch {}
+    }
+    if (port) {
+      try { await port.close(); } catch {}
+    }
+    port = null;
+    connectionEl.textContent = 'Not connected';
+    connectButton.disabled = false;
+    disconnectButton.disabled = true;
+    captureButtons.forEach(button => { button.disabled = true; });
+  }
+
+  connectButton.addEventListener('click', async () => {
+    if (!('serial' in navigator)) {
+      connectionEl.textContent = 'Web Serial unavailable; use Chrome/Edge on localhost or HTTPS.';
+      return;
+    }
+    if (!window.isSecureContext) {
+      connectionEl.textContent = 'Open this page via localhost or HTTPS.';
+      return;
+    }
+    try {
+      port = await navigator.serial.requestPort();
+      await port.open({ baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
+      rxBuffer = new Uint8Array(0);
+      latest = null;
+      latestAt = 0;
+      samples = [];
+      connectionEl.textContent = 'Connected — waiting for valid telemetry';
+      connectionEl.className = 'status good';
+      connectButton.disabled = true;
+      disconnectButton.disabled = false;
+      updateCaptureAvailability();
+      void readLoop();
+    } catch (error) {
+      connectionEl.textContent = `Connect failed: ${error.message || error}`;
+      connectionEl.className = 'status bad';
+      if (port) {
+        try { await port.close(); } catch {}
+        port = null;
+      }
+    }
+  });
+
+  disconnectButton.addEventListener('click', () => { void disconnect(); });
+
+  captureButtons.forEach(button => {
+    button.addEventListener('click', () => {
+      const key = button.dataset.capture;
+      if (!latest || !latest.imuOk || Date.now() - latestAt >= 1500) {
+        connectionEl.textContent = 'Cannot capture: wait for fresh, healthy IMU telemetry.';
+        connectionEl.className = 'status bad';
+        updateCaptureAvailability();
+        return;
+      }
+      if (samples.length < 10 || !latest) {
+        connectionEl.textContent = 'Need at least 10 recent valid frames before capture.';
+        connectionEl.className = 'status bad';
+        return;
+      }
+      const rolls = samples.map(sample => sample.roll).sort((a, b) => a - b);
+      const pitches = samples.map(sample => sample.pitch).sort((a, b) => a - b);
+      const median = values => values[Math.floor(values.length / 2)];
+      const roll = median(rolls);
+      const pitch = median(pitches);
+      captures[key] = {
+        roll,
+        pitch,
+        rollSpread: rolls[rolls.length - 1] - rolls[0],
+        pitchSpread: pitches[pitches.length - 1] - pitches[0]
+      };
+      renderCapture(key);
+      updateReport();
+      connectionEl.textContent = `${names[key]} captured from ${samples.length} recent frames.`;
+      connectionEl.className = 'status good';
+    });
+  });
+
+  document.querySelector('#reset').addEventListener('click', () => {
+    for (const key of Object.keys(captures)) {
+      captures[key] = null;
+      renderCapture(key);
+    }
+    updateReport();
+  });
+
+  copyButton.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(reportEl.textContent);
+      connectionEl.textContent = 'Report copied to clipboard.';
+      connectionEl.className = 'status good';
+    } catch (error) {
+      connectionEl.textContent = `Clipboard unavailable: ${error.message || error}. Select and copy the report text.`;
+      connectionEl.className = 'status bad';
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (reader) void reader.cancel();
+    if (port) void port.close();
+  });
+  window.setInterval(updateCaptureAvailability, 250);
+})();
+</script>
+</body>
+</html>

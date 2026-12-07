@@ -1,0 +1,9 @@
+/src/gcc/
+/src/startup_gcc.c
+/src/startup_rvmdk.S
+/src/LaunchPadFlightController.ld
+/src/uartstdio1.c
+/src/uartstdio1.h
+/lib/driverlib/
+/lib/inc/
+/lib/utils/

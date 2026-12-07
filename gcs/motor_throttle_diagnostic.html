@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Motor Throttle Diagnostic</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Segoe UI", Arial, sans-serif; background:#10151d; color:#e8edf5; --panel:#19212c; --line:#303b4b; --muted:#9eacbd; --accent:#60a5fa; --good:#4ade80; --bad:#fb7185; }
+    * { box-sizing:border-box; }
+    body { margin:0; padding:28px 16px 48px; }
+    main { width:min(980px,100%); margin:auto; }
+    h1 { margin:0 0 8px; }
+    h2 { margin:0 0 12px; font-size:1.15rem; }
+    p { line-height:1.55; }
+    .muted { color:var(--muted); }
+    .warning { border:1px solid #f59e0b; border-left:5px solid #f59e0b; background:#332614; border-radius:10px; padding:14px 16px; margin:18px 0; font-weight:700; }
+    .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; margin:14px 0; }
+    .row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+    button { color:#07111f; background:var(--accent); border:0; border-radius:8px; padding:10px 15px; min-height:42px; font:inherit; font-weight:700; cursor:pointer; }
+    button.secondary { color:#e8edf5; background:#354254; }
+    button:disabled { opacity:.48; cursor:not-allowed; }
+    input { background:#0c1118; color:#e8edf5; border:1px solid var(--line); border-radius:8px; padding:10px; min-width:min(220px,100%); font:inherit; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
+    .tile { background:#111821; border:1px solid var(--line); border-radius:9px; padding:12px; }
+    .label { display:block; color:var(--muted); font-size:.86rem; margin-bottom:5px; }
+    .value { font-size:1.25rem; font-variant-numeric:tabular-nums; font-weight:700; }
+    .good { color:var(--good); } .bad { color:var(--bad); }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#0c1118; border:1px solid var(--line); border-radius:8px; padding:13px; min-height:110px; line-height:1.5; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Motor / Throttle Diagnostic</h1>
+  <p class="muted">USB read-only telemetry recorder. Operate throttle from Android or leave it untouched while this page records the board's accepted throttle and motor commands.</p>
+  <div class="warning">REMOVE ALL PROPELLERS. Do not use this page to arm or send motor commands. It only reads one 31-byte telemetry frame stream. Close every other USB serial page before connecting.</div>
+
+  <section class="panel">
+    <h2>1. Connect and monitor</h2>
+    <div class="row">
+      <button id="connect">Connect USB serial</button>
+      <button id="disconnect" class="secondary" disabled>Disconnect</button>
+      <b id="connection">Not connected</b>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Live telemetry</h2>
+    <div class="grid">
+      <div class="tile"><span class="label">Accepted throttle</span><span id="throttle" class="value">--</span></div>
+      <div class="tile"><span class="label">Motor commands M1/M2/M3/M4</span><span id="motors" class="value">--</span></div>
+      <div class="tile"><span class="label">Roll / Pitch / Yaw</span><span id="attitude" class="value">--</span></div>
+      <div class="tile"><span class="label">Fault / Flight state</span><span id="state" class="value">--</span></div>
+      <div class="tile"><span class="label">IMU health</span><span id="imu" class="value">--</span></div>
+      <div class="tile"><span class="label">Telemetry frames</span><span id="frames" class="value">0</span></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>2. Capture two throttle states</h2>
+    <p class="muted">Centered capture: leave Android sticks centered and hold motors disarmed. Maximum capture: from Android raise only throttle to maximum, hold it steady for 1–2 seconds, and press capture immediately; propellers must be removed.</p>
+    <div class="row">
+      <button id="captureCentered" disabled>Capture centered / disarmed</button>
+      <button id="captureMax" disabled>Capture maximum throttle</button>
+      <button id="reset" class="secondary">Reset captures</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>3. Add manual measurements</h2>
+    <div class="row">
+      <label>Battery voltage at rest (V): <input id="voltageRest" inputmode="decimal" placeholder="e.g. 11.1"></label>
+      <label>Battery voltage under no-prop load (V): <input id="voltageLoaded" inputmode="decimal" placeholder="e.g. 10.8"></label>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Copy report</h2>
+    <pre id="report">Connect USB, capture centered and maximum states, then enter battery readings.</pre>
+    <div class="row" style="margin-top:12px"><button id="copy" class="secondary" disabled>Copy diagnostic report</button></div>
+  </section>
+</main>
+<script>
+(() => {
+  const FRAME_LENGTH = 31;
+  const faultNames = ['NONE','ARMED_OK','PIR_MOTION','LOW_BATTERY','RC_TIMEOUT','IMU_FAILURE','CONTROL_MATH'];
+  const flightNames = ['STARTING','IMU READ FAILED','IDLE / ZERO THROTTLE','LEGACY MIXER STATUS','MOTOR CHECK','STATE UPDATE LOCK FAILED','MIXER COMMIT VERIFIED','MIXER RESULT ZERO','MOTOR STATE READBACK MISMATCH','TELEMETRY SNAPSHOT ZERO','NON-FINITE PID STATE','NON-FINITE CONTROL INPUT','NON-FINITE PID OUTPUT','NON-FINITE MIXER OUTPUT'];
+  const el = id => document.querySelector('#' + id);
+  let port = null, reader = null, reading = false, rxBuffer = new Uint8Array(0), latest = null, latestAt = 0, frames = 0, samples = [];
+  const captures = { centered: null, max: null };
+
+  function parseFrame(bytes) {
+    if (bytes[0] !== 0x55 || bytes[30] !== 0x66) return null;
+    const checksum = bytes.slice(1,29).reduce((acc,value) => acc ^ value, 0);
+    if (bytes[29] !== checksum) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const frame = {
+      roll:view.getFloat32(1,true), pitch:view.getFloat32(5,true), yaw:view.getFloat32(9,true),
+      motors:[13,15,17,19].map(offset => view.getUint16(offset,true)),
+      fault:bytes[21], throttle:bytes[22], imuOk:bytes[23]===1,
+      flightState:bytes[24], cycles:view.getUint16(25,true), stack:view.getUint16(27,true)
+    };
+    if (frame.fault > 6 || frame.flightState > 13 || frame.throttle > 255 ||
+        ![frame.roll,frame.pitch,frame.yaw].every(Number.isFinite)) return null;
+    return frame;
+  }
+
+  function median(values) {
+    const sorted = [...values].sort((a,b)=>a-b);
+    return sorted[Math.floor(sorted.length/2)];
+  }
+
+  function spread(values) {
+    if (!values.length) return 0;
+    return Math.max(...values)-Math.min(...values);
+  }
+
+  function updateAvailability() {
+    const fresh = latest && (Date.now()-latestAt) < 1500;
+    el('captureCentered').disabled = !(fresh && latest.imuOk);
+    el('captureMax').disabled = !(fresh && latest.imuOk);
+  }
+
+  function renderLatest() {
+    if (!latest) return;
+    el('throttle').textContent = String(latest.throttle);
+    el('motors').textContent = latest.motors.join(' / ');
+    el('attitude').textContent = `${latest.roll.toFixed(2)} / ${latest.pitch.toFixed(2)} / ${latest.yaw.toFixed(2)} deg`;
+    el('state').textContent = `${faultNames[latest.fault]} / ${flightNames[latest.flightState]}`;
+    el('imu').textContent = latest.imuOk ? 'OK' : 'FAILED';
+    el('imu').className = `value ${latest.imuOk?'good':'bad'}`;
+    el('frames').textContent = String(frames);
+  }
+
+  function handleBytes(value) {
+    const merged = new Uint8Array(rxBuffer.length+value.length);
+    merged.set(rxBuffer); merged.set(value,rxBuffer.length); rxBuffer=merged;
+    while (rxBuffer.length >= FRAME_LENGTH) {
+      let start=-1;
+      for (let i=0;i<=rxBuffer.length-FRAME_LENGTH;i++) if (rxBuffer[i]===0x55){ start=i; break; }
+      if (start<0){ rxBuffer=rxBuffer.slice(Math.max(0,rxBuffer.length-FRAME_LENGTH+1)); return; }
+      if(start>0){ rxBuffer=rxBuffer.slice(start); continue; }
+      const frame=parseFrame(rxBuffer.slice(0,FRAME_LENGTH));
+      if(!frame){ rxBuffer=rxBuffer.slice(1); continue; }
+      rxBuffer=rxBuffer.slice(FRAME_LENGTH); frames++; latest={...frame}; latestAt=Date.now();
+      samples.push(latest); if(samples.length>100) samples.shift();
+      renderLatest(); updateAvailability();
+    }
+  }
+
+  async function readLoop() {
+    if(!port?.readable || reading) return;
+    reader=port.readable.getReader(); reading=true;
+    try {
+      while(reading){ const {value,done}=await reader.read(); if(done)break; if(value?.length)handleBytes(value); }
+    } catch(error){ if(reading)el('connection').textContent=`Serial read failed: ${error.message||error}`; }
+    finally { reading=false; try{reader?.releaseLock();}catch{} reader=null; }
+  }
+
+  async function disconnect() {
+    reading=false;
+    if(reader){ try{await reader.cancel();}catch{} }
+    if(port){ try{await port.close();}catch{} }
+    port=null; el('connection').textContent='Not connected'; el('connect').disabled=false; el('disconnect').disabled=true;
+    el('captureCentered').disabled=true; el('captureMax').disabled=true;
+  }
+
+  el('connect').addEventListener('click',async()=>{
+    if(!('serial' in navigator)){el('connection').textContent='Web Serial unavailable; use Chrome/Edge on localhost or HTTPS.';return;}
+    if(!window.isSecureContext){el('connection').textContent='Open via localhost or HTTPS.';return;}
+    try{
+      port=await navigator.serial.requestPort(); await port.open({baudRate:115200,dataBits:8,stopBits:1,parity:'none',flowControl:'none'});
+      rxBuffer=new Uint8Array(0); frames=0; latest=null; latestAt=0; samples=[];
+      el('connection').textContent='Connected — waiting for telemetry'; el('connection').className='good';
+      el('connect').disabled=true; el('disconnect').disabled=false; void readLoop();
+    }catch(error){el('connection').textContent=`Connect failed: ${error.message||error}`; el('connection').className='bad';}
+  });
+  el('disconnect').addEventListener('click',()=>void disconnect());
+
+  function capture(key) {
+    if(!latest || !latest.imuOk || Date.now()-latestAt>=1500 || samples.length<10){
+      el('connection').textContent='Capture rejected: require fresh, healthy telemetry and at least 10 frames.'; el('connection').className='bad'; return;
+    }
+    captures[key]={
+      throttle:median(samples.map(s=>s.throttle)),
+      motors:[0,1,2,3].map(i=>median(samples.map(s=>s.motors[i]))),
+      motorSpread:[0,1,2,3].map(i=>spread(samples.map(s=>s.motors[i]))),
+      roll:median(samples.map(s=>s.roll)), pitch:median(samples.map(s=>s.pitch)), yaw:median(samples.map(s=>s.yaw)),
+      fault:latest.fault, flightState:latest.flightState, imuOk:latest.imuOk,
+      frames:samples.length
+    };
+    el('connection').textContent=`${key==='max'?'Maximum':'Centered'} state captured from ${samples.length} frames.`; el('connection').className='good';
+    updateReport();
+  }
+
+  function voltage(id) { const value=el(id).value.trim(); return value ? Number(value) : NaN; }
+
+  function updateReport(){
+    const centered=captures.centered,max=captures.max;
+    const rest=voltage('voltageRest'), loaded=voltage('voltageLoaded');
+    const lines=['Motor / throttle diagnostic','',`Valid telemetry frames: ${frames}`,''];
+    for(const [name,capture] of [['Centered / disarmed',centered],['Maximum throttle',max]]){
+      if(!capture){ lines.push(`${name}: NOT CAPTURED`); continue; }
+      lines.push(`${name}: accepted throttle ${capture.throttle}`);
+      lines.push(`  M1/M2/M3/M4 median: ${capture.motors.join(' / ')}`);
+      lines.push(`  M1/M2/M3/M4 spread: ${capture.motorSpread.join(' / ')}`);
+      lines.push(`  Roll/Pitch/Yaw median: ${capture.roll.toFixed(2)} / ${capture.pitch.toFixed(2)} / ${capture.yaw.toFixed(2)} deg`);
+      lines.push(`  Fault/flight state: ${faultNames[capture.fault]} / ${flightNames[capture.flightState]}; IMU ${capture.imuOk?'OK':'FAILED'}; captured frames ${capture.frames}`);
+    }
+    lines.push('');
+    lines.push(`Battery rest voltage: ${Number.isFinite(rest)?rest.toFixed(2)+' V':'NOT ENTERED'}`);
+    lines.push(`Battery under no-prop max-throttle voltage: ${Number.isFinite(loaded)?loaded.toFixed(2)+' V':'NOT ENTERED'}`);
+    if(centered && max){
+      const differences=max.motors.map((motor,i)=>motor-centered.motors[i]);
+      lines.push(`Motor command increase from centered to max: ${differences.join(' / ')}`);
+      if(max.motors.some(motor=>motor>=999)) lines.push('At least one commanded motor reached 999–1000; record which motor if physical output differs.');
+      if(max.motorSpread.some(value=>value>=10)) lines.push('WARNING: one or more motor command values varied by at least 10 during the capture.');
+    }
+    el('report').textContent=lines.join('\n');
+    el('copy').disabled=!(centered&&max);
+  }
+
+  el('captureCentered').addEventListener('click',()=>capture('centered'));
+  el('captureMax').addEventListener('click',()=>capture('max'));
+  el('reset').addEventListener('click',()=>{captures.centered=null;captures.max=null;updateReport();});
+  el('voltageRest').addEventListener('input',updateReport);
+  el('voltageLoaded').addEventListener('input',updateReport);
+  el('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(el('report').textContent);el('connection').textContent='Diagnostic report copied.';}catch(error){el('connection').textContent=`Clipboard unavailable: ${error.message||error}`;}});
+  window.setInterval(updateAvailability,250);
+  window.addEventListener('pagehide',()=>{if(reader)void reader.cancel();if(port)void port.close();});
+})();
+</script>
+</body>
+</html>

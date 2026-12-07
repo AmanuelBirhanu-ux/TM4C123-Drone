@@ -60,3 +60,18 @@ pitch/roll. Releasing either stick returns its axes to safe neutral values.
 Remove propellers before bench testing. HC-05/HC-06 Bluetooth Classic is
 Android-only; this app does not support iPhone/iPad connections to these
 modules.
+
+## Related project tools
+
+- [Firmware source and build requirements](firmware/README.md)
+- [Browser ground-control station and HTML diagnostics](gcs/README.md)
+- [Python motor/IMU simulator and USB utility](python_motor_imu_sim/README.md)
+
+The public repository omits TI TivaWare source because its license restricts
+redistribution. See the firmware README for the local build dependency.
+
+## Checks
+
+Run the Flutter tests from the repository root with `flutter test`. Check the
+Python utility syntax with `python -m py_compile
+python_motor_imu_sim/drone_lab.py`.
